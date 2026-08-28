@@ -910,13 +910,6 @@
     timingEl.textContent = `Redressement calculé en ${(t1 - t0).toFixed(0)} ms — image ${outW}×${outH}px`;
 
     if (isTechlogSlot(currentSlotKey)) {
-      // Zone OCR visible : coin haut-droit, 25% x 20% du document redressé
-      const zoneW = outW * 0.25, zoneH = outH * 0.20;
-      rctx.strokeStyle = '#4f8cff';
-      rctx.lineWidth = Math.max(2, outW * 0.003);
-      rctx.setLineDash([outW * 0.01, outW * 0.008]);
-      rctx.strokeRect(outW - zoneW, 0, zoneW, zoneH);
-
       techlogOcrPanel.style.display = 'block';
       confirmBtn.disabled = true;
       ocrStatus.textContent = 'Analyse en cours…';
