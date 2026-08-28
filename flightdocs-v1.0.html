@@ -1,0 +1,912 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>FlightDocs</title>
+<!--
+  FlightDocs — app web (PWA) pour scanner les documents de vol et les envoyer par email.
+
+  VERSIONING
+  Format : vMAJOR.MINOR (ex. v1.0, v1.1, v2.0) — pas de 3e chiffre.
+  Bump MINOR pour un ajustement (ex. réglage visuel, correctif) ; bump MAJOR pour un changement de comportement
+  ou d'architecture (ex. ajout Microsoft Graph, changement de format de sortie).
+  La version est déclarée une seule fois : la constante APP_VERSION plus bas dans le <script>.
+
+  CHANGELOG
+  v1.0 — Première version fonctionnelle : scan réel (détection des bords, redressement), génération PDF
+         par pièce, envoi via Web Share API (fichiers + objet), thème clair/sombre/auto, mémorisation
+         des champs (localStorage).
+-->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1e222b;
+    --border: #2a2e38;
+    --text: #e8eaed;
+    --muted: #8a8f9c;
+    --accent: #4f8cff;
+    --accent-text: #ffffff;
+    --ok: #3ecf8e;
+    --req: #ffb648;
+    --danger: #ff6161;
+  }
+  [data-theme="light"] {
+    --bg: #f4f5f7;
+    --panel: #ffffff;
+    --panel-2: #eef0f4;
+    --border: #dde1e8;
+    --text: #14161a;
+    --muted: #6b7280;
+    --accent: #3d6fe0;
+    --accent-text: #ffffff;
+    --ok: #1f9d68;
+    --req: #b96a00;
+    --danger: #c93a3a;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  header {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 16px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  header .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 17px; }
+  header .brand svg { width: 20px; height: 20px; }
+  header .version { font-size: 11px; color: var(--muted); font-weight: 600; margin-left: 2px; }
+  .theme-switch {
+    display: flex; background: var(--panel-2); border-radius: 8px; padding: 3px; gap: 2px;
+    border: 1px solid var(--border);
+  }
+  .theme-switch button {
+    border: none; background: transparent; color: var(--muted);
+    width: 30px; height: 30px; border-radius: 6px; font-size: 14px; cursor: pointer;
+  }
+  .theme-switch button.active { background: var(--accent); color: var(--accent-text); }
+
+  main { max-width: 480px; margin: 0 auto; padding: 18px 16px 60px; }
+  .view { display: none; }
+  .view.active { display: block; }
+
+  h1.page-title { font-size: 20px; margin: 4px 0 18px; display: flex; align-items: center; gap: 10px; }
+  .back-btn {
+    border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    width: 34px; height: 34px; border-radius: 8px; font-size: 16px; cursor: pointer;
+  }
+
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  .label { font-size: 12.5px; color: var(--muted); margin-bottom: 8px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.02em; }
+
+  .radio-row { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+  .radio-opt {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel-2); cursor: pointer;
+  }
+  .radio-opt.selected { border-color: var(--accent); background: rgba(79,140,255,0.10); }
+  .radio-opt input { accent-color: var(--accent); width: 17px; height: 17px; }
+
+  .subject-input-row { display: flex; align-items: center; gap: 6px; }
+  .fixed-part {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 11px 10px; font-weight: 700; color: var(--muted); font-size: 15px;
+  }
+  input[type="text"] {
+    flex: 1; min-width: 0;
+    padding: 11px 12px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--text); font-size: 15px; text-transform: uppercase;
+  }
+  input[type="text"]::placeholder { text-transform: none; color: var(--muted); }
+
+  .subject-preview { margin-top: 10px; font-size: 13px; color: var(--muted); }
+  .subject-preview b { color: var(--text); font-family: ui-monospace, Menlo, monospace; }
+
+  .nav-buttons { display: flex; gap: 14px; margin-top: 20px; }
+  .nav-card {
+    flex: 1; background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+    padding: 22px 10px 16px; text-align: center; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .nav-card:active { background: var(--panel-2); }
+  .nav-card .nav-emoji { font-size: 40px; line-height: 1; }
+  .nav-card span { font-size: 13.5px; color: var(--muted); font-weight: 600; }
+
+  .icao-input { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--text); font-size: 17px; text-transform: uppercase;
+    letter-spacing: 0.1em; text-align: center; font-weight: 700; }
+
+  .slot {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--panel-2); margin-bottom: 10px; gap: 10px;
+  }
+  .slot-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .slot-name { font-size: 14.5px; font-weight: 600; }
+  .slot-tag { font-size: 11.5px; }
+  .slot-tag.required { color: var(--req); }
+  .slot-tag.optional { color: var(--muted); }
+  .slot-status { font-size: 11.5px; color: var(--ok); margin-top: 1px; }
+  .slot-actions { display: flex; gap: 6px; flex-shrink: 0; }
+  .slot-btn {
+    border: 1px solid var(--border); background: var(--panel); color: var(--text);
+    padding: 8px 12px; border-radius: 8px; font-size: 13px; cursor: pointer; white-space: nowrap;
+  }
+  .slot-btn.attached { border-color: var(--ok); color: var(--ok); }
+  .slot-remove {
+    border: 1px solid var(--border); background: var(--panel); color: var(--danger);
+    width: 32px; height: 32px; border-radius: 8px; font-size: 14px; cursor: pointer;
+  }
+
+  .btn-primary {
+    display: block; width: 100%; padding: 14px; border-radius: 10px; border: none;
+    background: var(--accent); color: var(--accent-text); font-size: 15.5px; font-weight: 700;
+    cursor: pointer; margin-top: 18px;
+  }
+  .btn-primary:disabled { background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); }
+  .btn-secondary {
+    display: block; width: 100%; padding: 13px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--text); font-size: 14.5px; font-weight: 600; cursor: pointer;
+    margin-top: 10px;
+  }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; text-align: center; }
+
+  /* ---- Modal de scan ---- */
+  .scan-modal {
+    position: fixed; inset: 0; z-index: 100; background: var(--bg);
+    display: none; flex-direction: column;
+  }
+  .scan-modal.active { display: flex; }
+  .scan-modal-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 16px; border-bottom: 1px solid var(--border); background: var(--panel);
+  }
+  .scan-modal-header h2 { font-size: 15.5px; margin: 0; }
+  .scan-close {
+    border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    width: 32px; height: 32px; border-radius: 8px; font-size: 15px; cursor: pointer;
+  }
+  .scan-modal-body { flex: 1; overflow-y: auto; padding: 16px; max-width: 480px; margin: 0 auto; width: 100%; }
+
+  .status-line { display: flex; justify-content: space-between; font-size: 13px; padding: 5px 0; }
+  .status-line span:last-child { font-weight: 600; }
+  .ok { color: var(--ok); }
+  .warn { color: var(--req); }
+
+  .stage {
+    position: relative; width: 100%; touch-action: none;
+    border-radius: 10px; overflow: hidden; background: #05060a; display: none; margin-top: 10px;
+  }
+  .stage.active { display: block; }
+  .stage canvas { display: block; width: 100%; height: auto; }
+  .handle {
+    position: absolute; width: 30px; height: 30px; margin-left: -15px; margin-top: -15px;
+    border-radius: 50%; background: rgba(79,140,255,0.28); border: 2px solid var(--accent); touch-action: none;
+  }
+  .edges { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+
+  .result-wrap { display: none; margin-top: 10px; }
+  .result-wrap.active { display: block; }
+  .result-wrap canvas { width: 100%; border-radius: 10px; display: block; }
+  .timing { font-size: 12px; color: var(--muted); margin-top: 8px; }
+
+  input[type="file"] { display: none; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M22 16v-2l-8.5-5V3.5c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5V9L2 14v2l8.5-2.5V19L8 20.5V22l4-1 4 1v-1.5L13.5 19v-5.5L22 16z"/></svg>
+    FlightDocs<span class="version" id="versionTag"></span>
+  </div>
+  <div class="theme-switch" id="themeSwitch">
+    <button data-theme-choice="light" title="Clair">☀️</button>
+    <button data-theme-choice="dark" title="Sombre">🌙</button>
+    <button data-theme-choice="auto" title="Auto">⚙️</button>
+  </div>
+</header>
+
+<main>
+
+  <!-- ÉCRAN PRINCIPAL -->
+  <div class="view active" id="view-main">
+    <h1 class="page-title">Objet du mail</h1>
+
+    <div class="panel">
+      <div class="radio-row" id="subjectModeRow">
+        <label class="radio-opt" data-mode="flight">
+          <input type="radio" name="subjectMode" value="flight">
+          <div>
+            <div style="font-weight:600; font-size:14.5px;">Numéro de vol</div>
+            <div style="font-size:12px; color:var(--muted);">Format LEA + 3 chiffres + D</div>
+          </div>
+        </label>
+        <label class="radio-opt" data-mode="reg">
+          <input type="radio" name="subjectMode" value="reg">
+          <div>
+            <div style="font-weight:600; font-size:14.5px;">Immatriculation</div>
+            <div style="font-size:12px; color:var(--muted);">F-HECD</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="label">Saisie</div>
+      <div id="inputFlight" class="subject-input-row" style="display:none;">
+        <span class="fixed-part">LEA</span>
+        <input type="text" id="flightDigits" placeholder="123" maxlength="3" inputmode="numeric">
+        <span class="fixed-part">D</span>
+      </div>
+      <div id="inputReg" style="display:none;">
+        <div class="fixed-part" style="display:inline-block;">F-HECD</div>
+      </div>
+
+      <div class="subject-preview">Objet du mail : <b id="subjectPreview">—</b></div>
+    </div>
+
+    <div class="nav-buttons">
+      <div class="nav-card" id="goDepart" aria-label="Documents de départ">
+        <span class="nav-emoji">🛫</span>
+        <span>DÉPART</span>
+      </div>
+      <div class="nav-card" id="goArrivee" aria-label="Documents d'arrivée">
+        <span class="nav-emoji">🛬</span>
+        <span>ARRIVÉE</span>
+      </div>
+    </div>
+    <div class="hint">Les documents scannés ne sont conservés qu'en mémoire le temps de la session — rien n'est stocké entre deux ouvertures de l'app.</div>
+  </div>
+
+  <!-- ÉCRAN DÉPART -->
+  <div class="view" id="view-depart">
+    <h1 class="page-title"><button class="back-btn" data-back>‹</button> Avant vol</h1>
+
+    <div class="panel">
+      <div class="label">Code OACI départ</div>
+      <input type="text" class="icao-input" id="icaoDep" placeholder="LPFR" maxlength="4">
+    </div>
+
+    <div class="panel">
+      <div class="label">Documents</div>
+      <div class="slot" data-slot="techlog-dep" data-name="Techlog départ" data-required="1">
+        <div class="slot-info">
+          <div class="slot-name">Techlog départ</div>
+          <div class="slot-tag required">Obligatoire</div>
+          <div class="slot-status"></div>
+        </div>
+        <div class="slot-actions">
+          <button class="slot-remove" style="display:none;">✕</button>
+          <button class="slot-btn">Scanner</button>
+        </div>
+      </div>
+      <div class="slot" data-slot="ofp-dep" data-name="OFP départ" data-required="1">
+        <div class="slot-info">
+          <div class="slot-name">OFP départ</div>
+          <div class="slot-tag required">Obligatoire</div>
+          <div class="slot-status"></div>
+        </div>
+        <div class="slot-actions">
+          <button class="slot-remove" style="display:none;">✕</button>
+          <button class="slot-btn">Scanner</button>
+        </div>
+      </div>
+      <div class="slot" data-slot="ssc" data-name="SSC" data-required="0">
+        <div class="slot-info">
+          <div class="slot-name">SSC</div>
+          <div class="slot-tag optional">Optionnel</div>
+          <div class="slot-status"></div>
+        </div>
+        <div class="slot-actions">
+          <button class="slot-remove" style="display:none;">✕</button>
+          <button class="slot-btn">Scanner</button>
+        </div>
+      </div>
+    </div>
+
+    <button class="btn-primary" id="mailDepart" disabled>Créer le mail</button>
+    <div class="hint">Techlog + OFP requis. SSC facultatif.</div>
+  </div>
+
+  <!-- ÉCRAN ARRIVÉE -->
+  <div class="view" id="view-arrivee">
+    <h1 class="page-title"><button class="back-btn" data-back>‹</button> Après vol</h1>
+
+    <div class="panel">
+      <div class="label">Code OACI arrivée</div>
+      <input type="text" class="icao-input" id="icaoArr" placeholder="LFPG" maxlength="4">
+    </div>
+
+    <div class="panel">
+      <div class="label">Documents</div>
+      <div class="slot" data-slot="techlog-arr" data-name="Techlog arrivée" data-required="1">
+        <div class="slot-info">
+          <div class="slot-name">Techlog arrivée</div>
+          <div class="slot-tag required">Obligatoire</div>
+          <div class="slot-status"></div>
+        </div>
+        <div class="slot-actions">
+          <button class="slot-remove" style="display:none;">✕</button>
+          <button class="slot-btn">Scanner</button>
+        </div>
+      </div>
+    </div>
+
+    <button class="btn-primary" id="mailArrivee" disabled>Créer le mail</button>
+    <div class="hint">Techlog arrivée requis.</div>
+  </div>
+
+</main>
+
+<!-- Input caméra caché, réutilisé pour tous les slots -->
+<input type="file" id="captureInput" accept="image/*" capture="environment">
+
+<!-- Modal de scan -->
+<div class="scan-modal" id="scanModal">
+  <div class="scan-modal-header">
+    <h2 id="scanModalTitle">Scanner un document</h2>
+    <button class="scan-close" id="scanClose">✕</button>
+  </div>
+  <div class="scan-modal-body">
+    <div class="status-line"><span>Détection</span><span id="s-detect">…</span></div>
+    <div class="timing" id="detectTiming"></div>
+
+    <div class="stage" id="stage">
+      <canvas id="sourceCanvas"></canvas>
+      <div class="edges" id="edgesSvgWrap"></div>
+      <div class="handle" id="h0"></div>
+      <div class="handle" id="h1"></div>
+      <div class="handle" id="h2"></div>
+      <div class="handle" id="h3"></div>
+    </div>
+
+    <button class="btn-primary" id="warpBtn" style="display:none;">Redresser le document</button>
+
+    <div class="result-wrap" id="resultWrap">
+      <canvas id="resultCanvas"></canvas>
+      <div class="timing" id="timing"></div>
+      <button class="btn-primary" id="confirmBtn">Valider ce document</button>
+      <button class="btn-secondary" id="retryBtn">Reprendre la photo</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  // ===================== VERSION =====================
+  const APP_VERSION = 'v1.0';
+  document.getElementById('versionTag').textContent = APP_VERSION;
+
+  // ===================== Stockage léger (champs texte) =====================
+  const STORAGE = {
+    theme: 'flightdocs_theme',
+    mode: 'flightdocs_subjectMode',
+    digits: 'flightdocs_flightDigits',
+    icaoDep: 'flightdocs_icaoDep',
+    icaoArr: 'flightdocs_icaoArr'
+  };
+  const REGISTRATION = 'F-HECD';
+
+  // ===================== Thème =====================
+  const themeButtons = document.querySelectorAll('#themeSwitch button');
+  function applyTheme(choice) {
+    let effective = choice;
+    if (choice === 'auto') {
+      effective = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    document.documentElement.setAttribute('data-theme', effective);
+    themeButtons.forEach(b => b.classList.toggle('active', b.dataset.themeChoice === choice));
+    localStorage.setItem(STORAGE.theme, choice);
+  }
+  themeButtons.forEach(b => b.addEventListener('click', () => applyTheme(b.dataset.themeChoice)));
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (localStorage.getItem(STORAGE.theme) === 'auto') applyTheme('auto');
+  });
+  applyTheme(localStorage.getItem(STORAGE.theme) || 'auto');
+
+  // ===================== Navigation entre écrans =====================
+  function showView(id) {
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    document.getElementById(id).classList.add('active');
+    window.scrollTo(0, 0);
+  }
+  document.getElementById('goDepart').addEventListener('click', () => showView('view-depart'));
+  document.getElementById('goArrivee').addEventListener('click', () => showView('view-arrivee'));
+  document.querySelectorAll('[data-back]').forEach(b => b.addEventListener('click', () => showView('view-main')));
+
+  // ===================== Objet du mail =====================
+  const flightDigits = document.getElementById('flightDigits');
+  const inputFlight = document.getElementById('inputFlight');
+  const inputReg = document.getElementById('inputReg');
+  const subjectPreview = document.getElementById('subjectPreview');
+  const radioOpts = document.querySelectorAll('.radio-opt');
+
+  function setMode(mode) {
+    radioOpts.forEach(o => {
+      const selected = o.dataset.mode === mode;
+      o.classList.toggle('selected', selected);
+      o.querySelector('input').checked = selected;
+    });
+    inputFlight.style.display = mode === 'flight' ? 'flex' : 'none';
+    inputReg.style.display = mode === 'reg' ? 'block' : 'none';
+    localStorage.setItem(STORAGE.mode, mode);
+    updatePreview();
+  }
+  radioOpts.forEach(o => o.addEventListener('click', () => setMode(o.dataset.mode)));
+
+  function getSubject() {
+    const mode = localStorage.getItem(STORAGE.mode) || 'flight';
+    if (mode === 'flight') {
+      const d = (localStorage.getItem(STORAGE.digits) || '').replace(/\D/g, '');
+      return d.length === 3 ? `LEA${d}D` : null;
+    }
+    return REGISTRATION;
+  }
+  function updatePreview() {
+    const subj = getSubject();
+    subjectPreview.textContent = subj || '—';
+  }
+  flightDigits.addEventListener('input', () => {
+    flightDigits.value = flightDigits.value.replace(/\D/g, '').slice(0, 3);
+    localStorage.setItem(STORAGE.digits, flightDigits.value);
+    updatePreview();
+  });
+
+  flightDigits.value = localStorage.getItem(STORAGE.digits) || '';
+  setMode(localStorage.getItem(STORAGE.mode) || 'flight');
+
+  // ===================== Codes OACI =====================
+  const icaoDep = document.getElementById('icaoDep');
+  const icaoArr = document.getElementById('icaoArr');
+  icaoDep.value = localStorage.getItem(STORAGE.icaoDep) || '';
+  icaoArr.value = localStorage.getItem(STORAGE.icaoArr) || '';
+  icaoDep.addEventListener('input', () => {
+    icaoDep.value = icaoDep.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+    localStorage.setItem(STORAGE.icaoDep, icaoDep.value);
+  });
+  icaoArr.addEventListener('input', () => {
+    icaoArr.value = icaoArr.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+    localStorage.setItem(STORAGE.icaoArr, icaoArr.value);
+  });
+
+  // ===================== État des pièces (en mémoire, par session) =====================
+  // slotState[key] = { blob, filename, sizeLabel } | null
+  const slotState = {
+    'techlog-dep': null, 'ofp-dep': null, 'ssc': null, 'techlog-arr': null
+  };
+
+  function formatSize(bytes) {
+    if (bytes < 1024) return bytes + ' o';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' Ko';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' Mo';
+  }
+
+  function refreshSlotUI(key) {
+    const slotEl = document.querySelector(`.slot[data-slot="${key}"]`);
+    const btn = slotEl.querySelector('.slot-btn');
+    const removeBtn = slotEl.querySelector('.slot-remove');
+    const statusEl = slotEl.querySelector('.slot-status');
+    const state = slotState[key];
+    if (state) {
+      btn.textContent = 'Rescanner';
+      btn.classList.add('attached');
+      removeBtn.style.display = 'inline-flex';
+      statusEl.textContent = `✓ Scanné · ${state.sizeLabel}`;
+    } else {
+      btn.textContent = 'Scanner';
+      btn.classList.remove('attached');
+      removeBtn.style.display = 'none';
+      statusEl.textContent = '';
+    }
+  }
+
+  function checkReady(prefix, requiredSlots, mailBtnId) {
+    const mailBtn = document.getElementById(mailBtnId);
+    mailBtn.disabled = !requiredSlots.every(k => !!slotState[k]);
+  }
+
+  function wireSlots(prefix, requiredSlots, mailBtnId) {
+    document.querySelectorAll(`#view-${prefix} .slot`).forEach(slotEl => {
+      const key = slotEl.dataset.slot;
+      const name = slotEl.dataset.name;
+      slotEl.querySelector('.slot-btn').addEventListener('click', () => openScanner(key, name));
+      slotEl.querySelector('.slot-remove').addEventListener('click', () => {
+        slotState[key] = null;
+        refreshSlotUI(key);
+        checkReady(prefix, requiredSlots, mailBtnId);
+      });
+      refreshSlotUI(key);
+    });
+    checkReady(prefix, requiredSlots, mailBtnId);
+    document.getElementById(mailBtnId).addEventListener('click', () => createMail(requiredSlots.concat(
+      prefix === 'depart' ? ['ssc'] : []
+    )));
+  }
+
+  // ===================== Scan : capture, détection des bords, redressement =====================
+  const captureInput = document.getElementById('captureInput');
+  const scanModal = document.getElementById('scanModal');
+  const scanModalTitle = document.getElementById('scanModalTitle');
+  const stage = document.getElementById('stage');
+  const sourceCanvas = document.getElementById('sourceCanvas');
+  const sctx = sourceCanvas.getContext('2d');
+  const warpBtn = document.getElementById('warpBtn');
+  const resultWrap = document.getElementById('resultWrap');
+  const resultCanvas = document.getElementById('resultCanvas');
+  const rctx = resultCanvas.getContext('2d');
+  const confirmBtn = document.getElementById('confirmBtn');
+  const retryBtn = document.getElementById('retryBtn');
+  const timingEl = document.getElementById('timing');
+  const detectTiming = document.getElementById('detectTiming');
+  const sDetect = document.getElementById('s-detect');
+  const scanClose = document.getElementById('scanClose');
+  const handles = [0, 1, 2, 3].map(i => document.getElementById('h' + i));
+
+  let currentSlotKey = null;
+  let currentSlotName = null;
+  let points = [];
+  let displayScale = 1;
+  const ANALYSIS_DIM = 700; // résolution réduite pour la détection rapide des bords, l'image finale reste en pleine résolution
+
+  function openScanner(key, name) {
+    currentSlotKey = key;
+    currentSlotName = name;
+    scanModalTitle.textContent = `Scanner — ${name}`;
+    resetModalState();
+    scanModal.classList.add('active');
+    captureInput.value = '';
+    captureInput.click();
+  }
+  function resetModalState() {
+    stage.classList.remove('active');
+    resultWrap.classList.remove('active');
+    warpBtn.style.display = 'none';
+    sDetect.textContent = '…';
+    sDetect.className = '';
+    detectTiming.textContent = '';
+    timingEl.textContent = '';
+  }
+  scanClose.addEventListener('click', () => {
+    scanModal.classList.remove('active');
+  });
+
+  captureInput.addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if (!file) { scanModal.classList.remove('active'); return; }
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const image = new Image();
+      image.onload = () => setupSource(image);
+      image.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+
+  function setupSource(image) {
+    const w = image.width, h = image.height;
+    sourceCanvas.width = w;
+    sourceCanvas.height = h;
+    sctx.drawImage(image, 0, 0, w, h);
+
+    resetModalState();
+    stage.classList.add('active');
+
+    requestAnimationFrame(() => {
+      const t0 = performance.now();
+      const detected = detectQuad(w, h);
+      const t1 = performance.now();
+      detectTiming.textContent = `Analyse en ${(t1 - t0).toFixed(0)} ms`;
+
+      if (detected) {
+        points = detected;
+        sDetect.textContent = 'zone trouvée — ajuste si besoin';
+        sDetect.className = 'ok';
+      } else {
+        const mx = w * 0.08, my = h * 0.08;
+        points = [
+          { x: mx, y: my }, { x: w - mx, y: my },
+          { x: w - mx, y: h - my }, { x: mx, y: h - my }
+        ];
+        sDetect.textContent = 'pas trouvée — ajuste manuellement';
+        sDetect.className = 'warn';
+      }
+      warpBtn.style.display = 'block';
+      layoutHandles();
+    });
+  }
+
+  // ---- Détection auto du quadrilatère : niveaux de gris -> seuil d'Otsu -> plus grande zone claire -> coins extrêmes ----
+  function detectQuad(fullW, fullH) {
+    const scale = Math.min(1, ANALYSIS_DIM / Math.max(fullW, fullH));
+    const aw = Math.max(1, Math.round(fullW * scale));
+    const ah = Math.max(1, Math.round(fullH * scale));
+
+    const tmp = document.createElement('canvas');
+    tmp.width = aw; tmp.height = ah;
+    const tctx = tmp.getContext('2d');
+    tctx.drawImage(sourceCanvas, 0, 0, aw, ah);
+    const data = tctx.getImageData(0, 0, aw, ah).data;
+
+    const n = aw * ah;
+    const gray = new Uint8Array(n);
+    const hist = new Array(256).fill(0);
+    for (let i = 0; i < n; i++) {
+      const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+      const v = (0.299 * r + 0.587 * g + 0.114 * b) | 0;
+      gray[i] = v;
+      hist[v]++;
+    }
+
+    let sum = 0;
+    for (let t = 0; t < 256; t++) sum += t * hist[t];
+    let sumB = 0, wB = 0, varMax = 0, threshold = 128;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t];
+      if (wB === 0) continue;
+      const wF = n - wB;
+      if (wF === 0) break;
+      sumB += t * hist[t];
+      const mB = sumB / wB, mF = (sum - sumB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > varMax) { varMax = between; threshold = t; }
+    }
+
+    const mask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) mask[i] = gray[i] > threshold ? 1 : 0;
+
+    const visited = new Uint8Array(n);
+    const stack = new Int32Array(n);
+    let best = null;
+
+    for (let start = 0; start < n; start++) {
+      if (mask[start] !== 1 || visited[start]) continue;
+      let sp = 0;
+      stack[sp++] = start;
+      visited[start] = 1;
+      let size = 0;
+      let minSum = Infinity, maxSum = -Infinity, minDiff = Infinity, maxDiff = -Infinity;
+      let ptMinSum, ptMaxSum, ptMinDiff, ptMaxDiff;
+
+      while (sp > 0) {
+        const idx = stack[--sp];
+        const x = idx % aw, y = (idx / aw) | 0;
+        size++;
+        const s = x + y, d = x - y;
+        if (s < minSum) { minSum = s; ptMinSum = [x, y]; }
+        if (s > maxSum) { maxSum = s; ptMaxSum = [x, y]; }
+        if (d < minDiff) { minDiff = d; ptMinDiff = [x, y]; }
+        if (d > maxDiff) { maxDiff = d; ptMaxDiff = [x, y]; }
+
+        if (x > 0) { const j = idx - 1; if (mask[j] === 1 && !visited[j]) { visited[j] = 1; stack[sp++] = j; } }
+        if (x < aw - 1) { const j = idx + 1; if (mask[j] === 1 && !visited[j]) { visited[j] = 1; stack[sp++] = j; } }
+        if (y > 0) { const j = idx - aw; if (mask[j] === 1 && !visited[j]) { visited[j] = 1; stack[sp++] = j; } }
+        if (y < ah - 1) { const j = idx + aw; if (mask[j] === 1 && !visited[j]) { visited[j] = 1; stack[sp++] = j; } }
+      }
+
+      if (!best || size > best.size) {
+        best = { size, ptMinSum, ptMaxSum, ptMinDiff, ptMaxDiff };
+      }
+    }
+
+    if (!best || best.size < n * 0.05) return null;
+
+    const inv = 1 / scale;
+    const toFull = (p) => ({ x: p[0] * inv, y: p[1] * inv });
+    return [
+      toFull(best.ptMinSum), toFull(best.ptMaxDiff),
+      toFull(best.ptMaxSum), toFull(best.ptMinDiff)
+    ];
+  }
+
+  function layoutHandles() {
+    const rect = sourceCanvas.getBoundingClientRect();
+    displayScale = rect.width / sourceCanvas.width;
+    handles.forEach((h, i) => {
+      h.style.left = (points[i].x * displayScale) + 'px';
+      h.style.top = (points[i].y * displayScale) + 'px';
+    });
+    drawEdges();
+  }
+
+  function drawEdges() {
+    const wrap = document.getElementById('edgesSvgWrap');
+    const w = stage.getBoundingClientRect().width;
+    const h = sourceCanvas.getBoundingClientRect().height;
+    const pts = points.map(p => `${p.x * displayScale},${p.y * displayScale}`).join(' ');
+    wrap.innerHTML = `<svg width="${w}" height="${h}" style="position:absolute;top:0;left:0;">
+      <polygon points="${pts}" fill="rgba(79,140,255,0.12)" stroke="#4f8cff" stroke-width="2"/>
+    </svg>`;
+  }
+
+  handles.forEach((h, i) => {
+    h.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      h.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        const rect = sourceCanvas.getBoundingClientRect();
+        let x = (ev.clientX - rect.left) / displayScale;
+        let y = (ev.clientY - rect.top) / displayScale;
+        x = Math.max(0, Math.min(sourceCanvas.width, x));
+        y = Math.max(0, Math.min(sourceCanvas.height, y));
+        points[i] = { x, y };
+        layoutHandles();
+      };
+      const up = (ev) => {
+        h.releasePointerCapture(e.pointerId);
+        h.removeEventListener('pointermove', move);
+        h.removeEventListener('pointerup', up);
+      };
+      h.addEventListener('pointermove', move);
+      h.addEventListener('pointerup', up);
+    });
+  });
+
+  // ---- Homographie (DLT, 4 points) ----
+  function computeHomography(src, dst) {
+    const A = [], b = [];
+    for (let i = 0; i < 4; i++) {
+      const { x, y } = src[i];
+      const { x: X, y: Y } = dst[i];
+      A.push([x, y, 1, 0, 0, 0, -X * x, -X * y]); b.push(X);
+      A.push([0, 0, 0, x, y, 1, -Y * x, -Y * y]); b.push(Y);
+    }
+    const h = solveLinear(A, b);
+    return [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1];
+  }
+  function solveLinear(Ain, bin) {
+    const n = Ain.length;
+    const A = Ain.map((row, i) => [...row, bin[i]]);
+    for (let i = 0; i < n; i++) {
+      let maxRow = i;
+      for (let k = i + 1; k < n; k++) if (Math.abs(A[k][i]) > Math.abs(A[maxRow][i])) maxRow = k;
+      [A[i], A[maxRow]] = [A[maxRow], A[i]];
+      for (let k = i + 1; k < n; k++) {
+        const f = A[k][i] / A[i][i];
+        for (let j = i; j <= n; j++) A[k][j] -= f * A[i][j];
+      }
+    }
+    const x = new Array(n).fill(0);
+    for (let i = n - 1; i >= 0; i--) {
+      let s = A[i][n];
+      for (let j = i + 1; j < n; j++) s -= A[i][j] * x[j];
+      x[i] = s / A[i][i];
+    }
+    return x;
+  }
+
+  warpBtn.addEventListener('click', () => {
+    const t0 = performance.now();
+    const [tl, tr, br, bl] = points;
+    const topW = Math.hypot(tr.x - tl.x, tr.y - tl.y);
+    const botW = Math.hypot(br.x - bl.x, br.y - bl.y);
+    const leftH = Math.hypot(bl.x - tl.x, bl.y - tl.y);
+    const rightH = Math.hypot(br.x - tr.x, br.y - tr.y);
+    const outW = Math.round(Math.max(topW, botW));
+    const outH = Math.round(Math.max(leftH, rightH));
+
+    const dstPts = [{ x: 0, y: 0 }, { x: outW, y: 0 }, { x: outW, y: outH }, { x: 0, y: outH }];
+    const H = computeHomography(dstPts, points);
+
+    resultCanvas.width = outW;
+    resultCanvas.height = outH;
+    const srcData = sctx.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
+    const dstImg = rctx.createImageData(outW, outH);
+    const sw = sourceCanvas.width, sh = sourceCanvas.height;
+
+    for (let Y = 0; Y < outH; Y++) {
+      for (let X = 0; X < outW; X++) {
+        const w = H[6] * X + H[7] * Y + 1;
+        const sx = (H[0] * X + H[1] * Y + H[2]) / w;
+        const sy = (H[3] * X + H[4] * Y + H[5]) / w;
+        const di = (Y * outW + X) * 4;
+        if (sx >= 0 && sx < sw - 1 && sy >= 0 && sy < sh - 1) {
+          const x0 = Math.floor(sx), y0 = Math.floor(sy);
+          const fx = sx - x0, fy = sy - y0;
+          for (let c = 0; c < 4; c++) {
+            const i00 = (y0 * sw + x0) * 4 + c;
+            const i10 = (y0 * sw + x0 + 1) * 4 + c;
+            const i01 = ((y0 + 1) * sw + x0) * 4 + c;
+            const i11 = ((y0 + 1) * sw + x0 + 1) * 4 + c;
+            const top = srcData.data[i00] * (1 - fx) + srcData.data[i10] * fx;
+            const bot = srcData.data[i01] * (1 - fx) + srcData.data[i11] * fx;
+            dstImg.data[di + c] = top * (1 - fy) + bot * fy;
+          }
+        } else {
+          dstImg.data[di] = 20; dstImg.data[di + 1] = 20; dstImg.data[di + 2] = 24; dstImg.data[di + 3] = 255;
+        }
+      }
+    }
+    rctx.putImageData(dstImg, 0, 0);
+
+    stage.classList.remove('active');
+    warpBtn.style.display = 'none';
+    resultWrap.classList.add('active');
+
+    const t1 = performance.now();
+    timingEl.textContent = `Redressement calculé en ${(t1 - t0).toFixed(0)} ms — image ${outW}×${outH}px`;
+  });
+
+  retryBtn.addEventListener('click', () => {
+    resultWrap.classList.remove('active');
+    captureInput.value = '';
+    captureInput.click();
+  });
+
+  // ---- Validation : génère un PDF à partir du canvas redressé et le stocke pour ce slot ----
+  confirmBtn.addEventListener('click', () => {
+    const { jsPDF } = window.jspdf;
+    const imgData = resultCanvas.toDataURL('image/jpeg', 0.85);
+    const pdf = new jsPDF({
+      orientation: resultCanvas.width > resultCanvas.height ? 'landscape' : 'portrait',
+      unit: 'pt',
+      format: [resultCanvas.width, resultCanvas.height]
+    });
+    pdf.addImage(imgData, 'JPEG', 0, 0, resultCanvas.width, resultCanvas.height);
+    const blob = pdf.output('blob');
+
+    const safeName = currentSlotName.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '-');
+    slotState[currentSlotKey] = {
+      blob,
+      filename: `${safeName}.pdf`,
+      sizeLabel: formatSize(blob.size)
+    };
+    refreshSlotUI(currentSlotKey);
+    checkReady('depart', ['techlog-dep', 'ofp-dep'], 'mailDepart');
+    checkReady('arrivee', ['techlog-arr'], 'mailArrivee');
+
+    scanModal.classList.remove('active');
+  });
+
+  // ===================== Création et envoi du mail =====================
+  async function createMail(orderedKeys) {
+    const subject = getSubject();
+    if (!subject) {
+      alert("L'objet du mail n'est pas complet (retourne à l'écran principal pour le terminer).");
+      return;
+    }
+    const files = orderedKeys
+      .map(k => slotState[k])
+      .filter(Boolean)
+      .map(s => new File([s.blob], s.filename, { type: 'application/pdf' }));
+
+    if (files.length === 0) {
+      alert('Aucun document scanné.');
+      return;
+    }
+
+    if (navigator.canShare && navigator.canShare({ files })) {
+      try {
+        await navigator.share({ files, title: subject });
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          alert("Le partage a échoué : " + err.message);
+        }
+      }
+    } else {
+      // Repli : navigateur/plateforme sans partage de fichiers (ex. test sur ordinateur).
+      // On propose le téléchargement individuel des PDF pour vérification.
+      alert("Le partage direct de fichiers n'est pas disponible ici (nécessite iOS 17+ / Safari, ou Android avec un navigateur compatible). Les PDF vont être téléchargés à la place — objet prévu : " + subject);
+      files.forEach(f => {
+        const url = URL.createObjectURL(f);
+        const a = document.createElement('a');
+        a.href = url; a.download = f.name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+      });
+    }
+  }
+
+  // ===================== Câblage des écrans =====================
+  wireSlots('depart', ['techlog-dep', 'ofp-dep'], 'mailDepart');
+  wireSlots('arrivee', ['techlog-arr'], 'mailArrivee');
+</script>
+
+</body>
+</html>
